@@ -1,23 +1,15 @@
 name: Sincronizar Release e publicar Pages
-
-run-name: >-
-  Sincronizar Release e publicar site - ${{ github.event_name }}
+run-name: Sincronizar Release e publicar site - ${{ github.event_name }}
 
 on:
-  # Verificação automática nos minutos 07, 22, 37 e 52
   schedule:
-    - cron: "7,22,37,52 * * * *"
-
-  # Publica novamente quando o index ou o workflow for alterado
+    - cron: '7,22,37,52 * * * *'
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - "index.html"
-      - "README.md"
-      - ".github/workflows/sync-release-data.yml"
-
-  # Mantém o botão manual para testes e contingência
+      - index.html
+      - README.md
+      - .github/workflows/sync-release-data.yml
   workflow_dispatch:
 
 permissions:
@@ -33,24 +25,16 @@ jobs:
   sincronizar:
     name: Ler Release, atualizar dados e preparar site
     runs-on: ubuntu-latest
-
     outputs:
       release_tag: ${{ steps.release.outputs.tag }}
       changed: ${{ steps.changes.outputs.changed }}
-
     steps:
-      # ============================================================
-      # 1. CHECKOUT DA BRANCH OFICIAL
-      # ============================================================
       - name: Checkout da main
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
 
-      # ============================================================
-      # 2. UTILIZAR A RELEASE FIXA 26-11
-      # ============================================================
       - name: Identificar Release 26-11
         id: release
         shell: bash
@@ -58,169 +42,55 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="26-11"
+          TAG='26-11'
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName' >/dev/null
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Release fixa selecionada: $TAG"
 
-      # ============================================================
-      # 3. PREPARAR PASTA TEMPORARIA
-      # ============================================================
-      - name: Preparar download
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          rm -rf release-download
-          mkdir -p release-download
-
-          echo "Pasta temporaria preparada."
-
-      # ============================================================
-      # 4. BAIXAR OS JSONS DA RELEASE
-      # ============================================================
-      - name: Baixar arquivos da Release
+      - name: Baixar JSONs disponíveis da Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-
-          arquivos=(
-            "painel_autonomia.json"
-            "reserva_sc.json"
-            "reserva_pr.json"
-            "controle_equipe.json"
-            "metadata.json"
-          )
-
+          mkdir -p release-download
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.json' --dir release-download --clobber
+          shopt -s nullglob
+          arquivos=(release-download/*.json)
+          if (( ${#arquivos[@]} == 0 )); then
+            echo 'ERRO: Nenhum JSON encontrado na Release.'
+            exit 1
+          fi
+          for obrigatorio in reserva_sc.json reserva_pr.json controle_equipe.json metadata.json; do
+            test -s "release-download/$obrigatorio" || { echo "ERRO: Arquivo obrigatorio ausente ou vazio: $obrigatorio"; exit 1; }
+          done
           for arquivo in "${arquivos[@]}"; do
-            echo "Baixando $arquivo da Release $RELEASE_TAG..."
-
-            gh release download "$RELEASE_TAG" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --pattern "$arquivo" \
-              --dir release-download \
-              --clobber
+            test -s "$arquivo" || { echo "ERRO: Arquivo vazio: $arquivo"; exit 1; }
+            python -m json.tool "$arquivo" >/dev/null
+            echo "JSON valido: $(basename "$arquivo")"
           done
 
-          echo "Arquivos baixados:"
-          ls -lh release-download/
-
-      # ============================================================
-      # 5. CONFIRMAR OS ARQUIVOS OBRIGATORIOS
-      # ============================================================
-      - name: Confirmar arquivos obrigatorios
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          arquivos=(
-            "painel_autonomia.json"
-            "reserva_sc.json"
-            "reserva_pr.json"
-            "controle_equipe.json"
-            "metadata.json"
-          )
-
-          echo "=========================================="
-          echo "VERIFICANDO ARQUIVOS DA RELEASE"
-          echo "=========================================="
-
-          for arquivo in "${arquivos[@]}"; do
-            caminho="release-download/$arquivo"
-
-            if [ ! -f "$caminho" ]; then
-              echo "ERRO: $arquivo nao foi encontrado na Release."
-              exit 1
-            fi
-
-            if [ ! -s "$caminho" ]; then
-              echo "ERRO: $arquivo foi baixado, mas esta vazio."
-              exit 1
-            fi
-
-            tamanho="$(du -h "$caminho" | cut -f1)"
-            echo "OK: $arquivo - $tamanho"
-          done
-
-      # ============================================================
-      # 6. VALIDAR A SINTAXE DOS JSONS
-      # ============================================================
-      - name: Validar JSONs
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          arquivos=(
-            "painel_autonomia.json"
-            "reserva_sc.json"
-            "reserva_pr.json"
-            "controle_equipe.json"
-            "metadata.json"
-          )
-
-          echo "=========================================="
-          echo "VALIDANDO JSONS"
-          echo "=========================================="
-
-          for arquivo in "${arquivos[@]}"; do
-            caminho="release-download/$arquivo"
-
-            echo "Validando $arquivo..."
-            python -m json.tool "$caminho" > /dev/null
-            echo "JSON valido: $arquivo"
-          done
-
-          echo "Todos os JSONs foram validados."
-
-      # ============================================================
-      # 7. ATUALIZAR A PASTA DATA
-      # ============================================================
       - name: Atualizar pasta data
         shell: bash
         run: |
           set -euo pipefail
-
           mkdir -p data
+          cp release-download/*.json data/
+          echo 'Arquivos atualizados:'
+          ls -lh data/*.json
 
-          cp release-download/painel_autonomia.json data/
-          cp release-download/reserva_sc.json data/
-          cp release-download/reserva_pr.json data/
-          cp release-download/controle_equipe.json data/
-          cp release-download/metadata.json data/
-
-          echo "Arquivos copiados para data/:"
-          ls -lh data/
-
-      # ============================================================
-      # 8. VERIFICAR ALTERACOES REAIS
-      # ============================================================
       - name: Verificar alteracoes
         id: changes
         shell: bash
         run: |
           set -euo pipefail
-
-          git add \
-            data/painel_autonomia.json \
-            data/reserva_sc.json \
-            data/reserva_pr.json \
-            data/controle_equipe.json \
-            data/metadata.json
-
+          git add -- data/*.json
           if git diff --cached --quiet; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "A pasta data ja esta atualizada."
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "Foram encontradas novas informacoes."
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
-      # ============================================================
-      # 9. SALVAR OS NOVOS DADOS NA MAIN
-      # ============================================================
       - name: Publicar dados na main
         if: steps.changes.outputs.changed == 'true'
         shell: bash
@@ -228,122 +98,76 @@ jobs:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-
-          git config user.name "github-actions[bot]"
-          git config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git commit \
-            -m "Sincronizar dados da Release ${RELEASE_TAG}"
-
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Sincronizar dados da Release ${RELEASE_TAG}"
           git push origin HEAD:main
 
-          echo "Dados da Release $RELEASE_TAG publicados na main."
-
-      # ============================================================
-      # 10. VALIDAR ARQUIVOS PARA O SITE
-      # ============================================================
       - name: Validar estrutura do site
         shell: bash
         run: |
           set -euo pipefail
-
-          if [ ! -f "index.html" ]; then
-            echo "ERRO: index.html nao encontrado na raiz."
-            exit 1
-          fi
-
-          arquivos=(
-            "data/painel_autonomia.json"
-            "data/reserva_sc.json"
-            "data/reserva_pr.json"
-            "data/controle_equipe.json"
-            "data/metadata.json"
-          )
-
-          for arquivo in "${arquivos[@]}"; do
-            if [ ! -s "$arquivo" ]; then
-              echo "ERRO: $arquivo nao existe ou esta vazio."
-              exit 1
-            fi
+          test -s index.html || { echo 'ERRO: index.html ausente ou vazio'; exit 1; }
+          for obrigatorio in reserva_sc.json reserva_pr.json controle_equipe.json metadata.json; do
+            test -s "data/$obrigatorio" || { echo "ERRO: data/$obrigatorio ausente"; exit 1; }
           done
 
-          echo "Estrutura do site validada."
-
-      # ============================================================
-      # 11. CONFIGURAR O GITHUB PAGES
-      # ============================================================
-      - name: Preparar somente arquivos publicos
+      - name: Preparar arquivos publicos
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p site-publico/data
           cp index.html site-publico/index.html
-          cp data/painel_autonomia.json data/reserva_sc.json data/reserva_pr.json data/controle_equipe.json data/metadata.json site-publico/data/
+          cp data/*.json site-publico/data/
           test -s site-publico/index.html
-          echo "Site e cinco JSONs preparados para publicacao."
 
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
 
-      # ============================================================
-      # 12. EMPACOTAR O SITE
-      # ============================================================
       - name: Enviar artefato do GitHub Pages
         uses: actions/upload-pages-artifact@v4
         with:
-          path: "site-publico"
+          path: site-publico
 
-      # ============================================================
-      # 13. RESUMO DA SINCRONIZACAO
-      # ============================================================
       - name: Criar resumo da sincronizacao
         if: always()
         shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          CHANGED: ${{ steps.changes.outputs.changed }}
         run: |
           {
-            echo "## Ruptura - sincronização"
-            echo ""
-            echo "- **Branch oficial:** main"
-            echo "- **Release lida:** ${{ steps.release.outputs.tag }}"
-            echo "- **Evento:** ${{ github.event_name }}"
-            echo "- **Dados alterados:** ${{ steps.changes.outputs.changed }}"
-            echo "- **Destino dos JSONs:** data/"
-            echo "- **Artefato do Pages:** preparado"
-            echo ""
-            echo "### Arquivos processados"
-            echo ""
-            echo "- painel_autonomia.json"
-            echo "- reserva_sc.json"
-            echo "- reserva_pr.json"
-            echo "- controle_equipe.json"
-            echo "- metadata.json"
+            echo '## Ruptura - sincronizacao'
+            echo "- Release: ${RELEASE_TAG:-nao identificada}"
+            echo "- Dados alterados: ${CHANGED:-nao verificado}"
+            echo '- Destino: data/'
+            if [ -d release-download ]; then
+              echo '### JSONs baixados'
+              find release-download -maxdepth 1 -name '*.json' -printf '%f\n' | sort
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # ==============================================================
-  # 14. PUBLICAR O SITE NO GITHUB PAGES
-  # ==============================================================
   publicar:
     name: Publicar dashboard no GitHub Pages
     needs: sincronizar
     runs-on: ubuntu-latest
-
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
       - name: Publicar no GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-
       - name: Criar resumo da publicacao
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.sincronizar.outputs.release_tag }}
+          CHANGED: ${{ needs.sincronizar.outputs.changed }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: |
           {
-            echo "## Ruptura - publicação concluída"
-            echo ""
-            echo "- **Release utilizada:** ${{ needs.sincronizar.outputs.release_tag }}"
-            echo "- **Dados alterados:** ${{ needs.sincronizar.outputs.changed }}"
-            echo "- **Site:** ${{ steps.deployment.outputs.page_url }}"
+            echo '## Ruptura - publicacao concluida'
+            echo "- Release: $RELEASE_TAG"
+            echo "- Dados alterados: $CHANGED"
+            echo "- Site: $PAGE_URL"
           } >> "$GITHUB_STEP_SUMMARY"
