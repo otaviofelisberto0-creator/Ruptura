@@ -187,6 +187,80 @@ jobs:
           echo "Todos os JSONs foram validados."
 
       # ============================================================
+      # 6B. VALIDAR INTEGRIDADE ANTES DE SUBSTITUIR DADOS
+      # ============================================================
+      - name: Validar integridade e comparar com base publicada
+        shell: bash
+        env:
+          MAX_QUEDA_REGISTROS_PCT: "30"
+        run: |
+          set -euo pipefail
+          python - <<'PYVALID'
+          import json, os, sys
+          from pathlib import Path
+
+          names = ['painel_autonomia.json', 'reserva_sc.json',
+                   'reserva_pr.json', 'controle_equipe.json', 'metadata.json']
+          max_drop = float(os.environ.get('MAX_QUEDA_REGISTROS_PCT', '30'))
+          if not 0 <= max_drop <= 100:
+              raise SystemExit('Limite de queda invalido')
+
+          def load(path):
+              with path.open(encoding='utf-8-sig') as f:
+                  return json.load(f)
+
+          def records(obj):
+              if isinstance(obj, list):
+                  return obj
+              if isinstance(obj, dict):
+                  for key in ('dados', 'data', 'rows', 'registros', 'items'):
+                      if isinstance(obj.get(key), list):
+                          return obj[key]
+              return None
+
+          def fail(msg):
+              raise SystemExit('ERRO DE INTEGRIDADE: ' + msg)
+
+          for name in names:
+              incoming = load(Path('release-download') / name)
+              previous_path = Path('data') / name
+              if not isinstance(incoming, (dict, list)) or not incoming:
+                  fail(f'{name}: JSON vazio ou estrutura raiz invalida')
+              if name == 'metadata.json':
+                  if not isinstance(incoming, dict):
+                      fail('metadata.json deve ser um objeto JSON')
+                  print(f'OK {name}: metadados presentes')
+                  continue
+              new_rows = records(incoming)
+              if new_rows is None:
+                  fail(f'{name}: lista de registros nao encontrada')
+              if name == 'painel_autonomia.json' and not new_rows:
+                  fail(f'{name}: painel sem registros')
+              if any(not isinstance(row, dict) for row in new_rows):
+                  fail(f'{name}: ha registros que nao sao objetos')
+              print(f'OK {name}: {len(new_rows)} registros')
+              if previous_path.is_file():
+                  try:
+                      old_rows = records(load(previous_path))
+                  except (OSError, ValueError) as exc:
+                      fail(f'{name}: base anterior ilegivel: {exc}')
+                  if old_rows is not None and len(old_rows) > 0:
+                      reduction = 100 * (len(old_rows) - len(new_rows)) / len(old_rows)
+                      print(f'Comparativo {name}: anterior={len(old_rows)}, novo={len(new_rows)}, queda={max(0,reduction):.1f}%')
+                      if reduction > max_drop:
+                          fail(f'{name}: queda de {reduction:.1f}% excede limite de {max_drop:.1f}%')
+
+          # Confere somente identificadores explicitos de lote presentes em todos os arquivos.
+          # Datas de geracao independentes nao devem ser confundidas com competencia.
+          objs = [load(Path('release-download') / name) for name in names]
+          for key in ('competencia', 'referenceMonth', 'batchId', 'lote'):
+              vals = [str(obj[key]).strip() for obj in objs if isinstance(obj, dict) and obj.get(key) not in (None, '')]
+              if len(vals) > 1 and len(set(vals)) > 1:
+                  fail(f'identificador {key} divergente entre arquivos: {sorted(set(vals))}')
+          print('Integridade preliminar aprovada. Validacao de campos de negocio requer amostras reais.')
+          PYVALID
+
+      # ============================================================
       # 7. ATUALIZAR A PASTA DATA
       # ============================================================
       - name: Atualizar pasta data
