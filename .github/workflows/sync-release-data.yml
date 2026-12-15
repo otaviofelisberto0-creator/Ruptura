@@ -61,7 +61,7 @@ jobs:
             echo 'ERRO: Nenhum JSON encontrado na Release.'
             exit 1
           fi
-          for obrigatorio in reserva_sc.json reserva_pr.json controle_equipe.json metadata.json; do
+          for obrigatorio in painel_autonomia.json reserva_sc.json reserva_pr.json controle_equipe.json metadata.json; do
             test -s "release-download/$obrigatorio" || { echo "ERRO: Arquivo obrigatorio ausente ou vazio: $obrigatorio"; exit 1; }
           done
           for arquivo in "${arquivos[@]}"; do
@@ -108,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           test -s index.html || { echo 'ERRO: index.html ausente ou vazio'; exit 1; }
-          for obrigatorio in reserva_sc.json reserva_pr.json controle_equipe.json metadata.json; do
+          for obrigatorio in painel_autonomia.json reserva_sc.json reserva_pr.json controle_equipe.json metadata.json; do
             test -s "data/$obrigatorio" || { echo "ERRO: data/$obrigatorio ausente"; exit 1; }
           done
 
